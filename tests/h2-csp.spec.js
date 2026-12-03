@@ -1,5 +1,5 @@
 // H2 — Content-Security-Policy present and enforced by the browser.
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('./fixtures');
 const { typeViaSource } = require('./helpers');
 
 test('CSP meta tag declares script-src \'self\'', async ({ page }) => {
@@ -43,8 +43,8 @@ test('inline event-handler (img onerror) injected through markdown does not fire
   const ohno = await page.evaluate(() => window.__ohno);
   expect(ohno).toBeUndefined();
 
-  const count = await page.evaluate(() => window.__cspViolations);
-  expect(count).toBeGreaterThan(0);
+  // The violation is reported asynchronously (after the image fails), so wait for it
+  await expect.poll(() => page.evaluate(() => window.__cspViolations)).toBeGreaterThan(0);
 });
 
 test('CSP does not break the app: KaTeX renders and no console errors on load', async ({ page }) => {

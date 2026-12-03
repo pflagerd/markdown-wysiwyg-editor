@@ -1,0 +1,609 @@
+#!/usr/bin/node
+'use strict';
+// markdown-wysiwyg-editor launcher: the WYSIWYG Markdown editor in Chrome,
+// driven by node. No HTTP server, no TCP port, no npm dependencies at run
+// time.
+//
+//   ./launch [FILE]                    Edit FILE (Markdown) in a Chrome app
+//                                      window. FILE need not exist yet: it is
+//                                      created on the first save. With a
+//                                      directory, or with nothing (the
+//                                      current directory), opens an untitled
+//                                      document whose Save As starts there.
+//   ./launch --view FILE               Open FILE in Preview (rendered only).
+//   ./launch --url URL [--base DIR]    Open what a web+mdedit: link names
+//                                      (this is what the link handler runs):
+//                                        web+mdedit:///abs/path/notes.md
+//                                        web+mdedit:rel/path/notes.md  (relative
+//                                          to --base, default: the directory
+//                                          that contains this checkout)
+//                                        web+mdedit:rel/dir/  (an untitled
+//                                          document that saves into rel/dir/)
+//                                        ...?view    open in Preview
+//                                        ...?window  a separate window, even
+//                                          when the extension is installed
+//   ./launch --install-url-handler [BASE]
+//                                      Register this checkout as the desktop's
+//                                      handler for web+mdedit: links (a
+//                                      .desktop file in
+//                                      ~/.local/share/applications, a small
+//                                      script in ~/.local/bin and a line in
+//                                      ~/.config/mimeapps.list), for links
+//                                      clicked outside Chrome. BASE is what
+//                                      relative links are relative to
+//                                      (default: the directory that contains
+//                                      this checkout).
+//   ./launch --uninstall-url-handler   Undo that.
+//   ./launch --install-extension       Set up opening web+mdedit: links as
+//                                      tabs in your everyday Chrome: copies
+//                                      the app into extension/ (app/ and
+//                                      tab.html), writes Chrome's native
+//                                      messaging host file (no root), then
+//                                      tells you how to load extension/ once
+//                                      with "Load unpacked".
+//   ./launch --uninstall-extension     Undo that (remove the extension in
+//                                      chrome://extensions yourself).
+//
+// Tab or window: once the extension is installed and Chrome is running, a
+// link opens as a tab in Chrome (one tab per document); add ?window to the
+// link for a separate window instead. Without the extension, links open a
+// separate window.
+//
+// One window-mode instance runs at a time: a second launch (or link) hands
+// its file to the running one over a Unix socket in $XDG_RUNTIME_DIR, which
+// opens another window in the same Chrome. It exits when its last window
+// closes. Windows are Chrome app windows (no tab strip or address bar), in
+// which Chrome reserves no keyboard shortcuts (chrome-app.js appWindows).
+//
+// node drives Chrome over the DevTools protocol through a pipe (see
+// chrome-app.js); the page's file work is answered by api.js. Chrome: the
+// first of google-chrome, google-chrome-stable, chromium, chromium-browser on
+// PATH, or $CHROME_APP_BROWSER. Uses only node's built-in modules.
+
+const fs   = require('fs');
+const os   = require('os');
+const net  = require('net');
+const path = require('path');
+
+const HERE = path.dirname(fs.realpathSync(__filename));   // works through a symlink
+const { ChromeApp } = require(path.join(HERE, 'chrome-app.js'));
+const { makeApi } = require(path.join(HERE, 'api.js'));
+
+const NAME      = 'markdown-wysiwyg-editor';
+const SCHEME    = 'web+mdedit';             // web+ schemes: lowercase ASCII letters only (HTML spec)
+const ORIGIN    = 'http://markdown-wysiwyg-editor.localhost';
+const SCHEME_RE = /^web\+mdedit:(.*)$/i;
+const WINDOW_RE = /[?&]window(=|&|#|$)/;
+const VIEW_RE   = /[?&]view(=|&|#|$)/;
+
+function die(msg) { console.error(`❌  ${msg}`); process.exit(1); }
+
+// ── Options ──────────────────────────────────────────────────────────────────
+function parseArgs(argv) {
+  const o = { target: null, url: null, view: false, base: null, install: false, uninstall: false,
+              installExt: false, uninstallExt: false };
+  const value = (i, name) => { if (i >= argv.length) die(`${name} needs a value`); return argv[i]; };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--url') o.url = value(++i, a);
+    else if (a === '--view') o.view = true;
+    else if (a === '--base') o.base = value(++i, a);
+    else if (a === '--install-url-handler') o.install = true;
+    else if (a === '--uninstall-url-handler') o.uninstall = true;
+    else if (a === '--install-extension') o.installExt = true;
+    else if (a === '--uninstall-extension') o.uninstallExt = true;
+    else if (a === '-h' || a === '--help') { printHelp(); process.exit(0); }
+    else if (a === '--') { o.target = argv[i + 1] ?? null; break; }
+    else if (a.startsWith('-')) die(`Unknown option: ${a} (see --help)`);
+    else if (o.target === null) o.target = a;
+    else die(`Only one file may be given (got '${o.target}' and '${a}')`);
+  }
+  return o;
+}
+
+function printHelp() {
+  // The comment block at the top of this file is the help text
+  const body = [];
+  for (const line of fs.readFileSync(__filename, 'utf8').split('\n').slice(2)) {
+    if (!line.startsWith('//')) break;
+    body.push(line.replace(/^\/\/ ?/, ''));
+  }
+  console.log(body.join('\n'));
+}
+
+// ── What to open ─────────────────────────────────────────────────────────────
+// An existing directory → { dir } (an untitled document); anything else →
+// { file } (it may not exist yet). Paths are absolute.
+function targetOf(p) {
+  const st = fs.statSync(p, { throwIfNoEntry: false });
+  if (st && st.isDirectory()) return { dir: fs.realpathSync(p) };
+  // Resolve symlinks in the directory part only, so a new file still works
+  const dir = path.dirname(p);
+  const realDir = fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? fs.realpathSync(dir) : dir;
+  return { file: path.join(realDir, path.basename(p)) };
+}
+
+// web+mdedit:///abs/path → /abs/path; web+mdedit:rel/path (or
+// web+mdedit://rel/path) → resolved against base. Percent-decoded; the
+// query (?window, ?view) and fragment are not part of the path.
+function pathFromLink(link, base) {
+  const m = SCHEME_RE.exec(link);
+  if (!m) throw new Error(`Not a ${SCHEME}: link: ${link}`);
+  let rest = m[1].split(/[?#]/)[0];
+  if (rest.startsWith('//')) rest = rest.slice(2);
+  let p;
+  try { p = decodeURIComponent(rest); } catch { throw new Error(`Badly encoded link: ${link}`); }
+  return path.resolve(base, p || '.');
+}
+
+// The target a link names
+function targetOfLink(link, base) {
+  const t = targetOf(pathFromLink(link, base));
+  if (VIEW_RE.test(link)) t.view = true;
+  return t;
+}
+
+// A target as a web+mdedit:/// link, each segment percent-encoded (so names
+// with ?, # or % survive)
+function linkFor(t) {
+  return `${SCHEME}://` + (t.file || t.dir).split('/').map(encodeURIComponent).join('/') + (t.view ? '?view' : '');
+}
+
+// The page's query string for a target
+function queryFor(t) {
+  const enc = p => encodeURIComponent(p).replace(/%2F/g, '/');
+  return (t.file ? `?file=${enc(t.file)}` : `?dir=${enc(t.dir)}`) + (t.view ? '&view' : '');
+}
+
+// What a page asks for first (op "start"): the document its query string
+// names. ?file= / ?dir= (window mode, made by queryFor) or ?link= (tab mode:
+// the web+mdedit: link itself, resolved here, since only node knows where
+// relative links are relative to). No query: an untitled document in the
+// home folder.
+function startFor(query, base) {
+  const q = new URLSearchParams(query || '');
+  let t;
+  if (q.get('link')) t = targetOfLink(q.get('link'), base);
+  else if (q.get('file')) t = targetOf(path.resolve(q.get('file')));
+  else if (q.get('dir')) t = targetOf(path.resolve(q.get('dir')));
+  else t = { dir: os.homedir() };
+  if (q.has('view')) t.view = true;
+  return t;
+}
+
+// ── The page, and the files it loads ─────────────────────────────────────────
+// What the app is made of: the files a page of it may load, in window mode
+// (served by serve()) and in tab mode (copied into extension/app/).
+const APP_FILES = [
+  'index.html', 'css/app.css',
+  'js/highlight.js', 'js/math.js', 'js/markdown.js', 'js/files.js', 'js/dialog.js', 'js/editor.js', 'js/app.js',
+  'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
+];
+const VENDOR_DIR = path.join(HERE, 'vendor');
+const TYPES = {
+  '.html':  'text/html; charset=utf-8',
+  '.js':    'text/javascript; charset=utf-8',
+  '.css':   'text/css; charset=utf-8',
+  '.svg':   'image/svg+xml',
+  '.png':   'image/png',
+  '.woff2': 'font/woff2',
+};
+
+function isAsset(rel) {
+  if (rel.split('/').some(s => s === '' || s === '.' || s === '..')) return false;
+  if (APP_FILES.includes(rel)) return true;
+  return rel.startsWith('vendor/') && Object.hasOwn(TYPES, path.extname(rel)) && fs.existsSync(path.join(HERE, rel));
+}
+
+// Window mode: node answers every request to ORIGIN (chrome-app.js)
+async function serve(url) {
+  let rel;
+  try { rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1)); } catch { return null; }
+  if (rel.includes('\0') || !isAsset(rel)) return null;
+  return {
+    headers: { 'Content-Type': TYPES[path.extname(rel)] || 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' },
+    body: await fs.promises.readFile(path.join(HERE, rel)),
+  };
+}
+
+// ── Desktop links (outside Chrome) ───────────────────────────────────────────
+// Quote for a POSIX shell: 'it'\''s'
+function shQuote(a) { return "'" + a.replace(/'/g, "'\\''") + "'"; }
+
+const APPS_DIR = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'applications');
+const DESKTOP  = `${NAME}-url-handler.desktop`;
+// The .desktop file runs this small script rather than launch itself: some
+// xdg-open versions split Exec= at spaces and ignore its quoting, and this
+// checkout's path may contain spaces.
+const WRAPPER  = path.join(os.homedir(), '.local', 'bin', `${NAME}-url-handler`);
+const MIMEAPPS = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'mimeapps.list');
+const MIME_KEY = `x-scheme-handler/${SCHEME}`;
+
+function run(cmd, args) {
+  const r = require('child_process').spawnSync(cmd, args, { stdio: 'inherit' });
+  return !r.error && r.status === 0;
+}
+
+function installUrlHandler(base) {
+  if (/[\s"'\\$`%]/.test(WRAPPER)) die(`Your home directory's path has characters a .desktop Exec= line cannot hold: ${WRAPPER}`);
+  fs.mkdirSync(APPS_DIR, { recursive: true });
+  fs.mkdirSync(path.dirname(WRAPPER), { recursive: true });
+  fs.writeFileSync(WRAPPER, [
+    '#!/bin/sh',
+    `# Written by ${NAME}/launch --install-url-handler`,
+    `exec ${shQuote(path.join(HERE, 'launch'))} --base ${shQuote(base)} --url "$1"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  fs.writeFileSync(path.join(APPS_DIR, DESKTOP), [
+    '[Desktop Entry]',
+    'Type=Application',
+    `Name=${NAME} (link handler)`,
+    `Exec=${WRAPPER} %u`,
+    `MimeType=${MIME_KEY};`,
+    'NoDisplay=true',
+    'Terminal=false',
+    '',
+  ].join('\n'));
+  run('update-desktop-database', [APPS_DIR]);     // optional; refreshes the cache
+  setMimeappsDefault();
+  console.log(`✔  ${SCHEME}: links now run ${path.join(HERE, 'launch')}`);
+  console.log(`   Relative links are relative to ${base}`);
+  console.log(`   Try: echo '# Hello' > /tmp/hello.md; xdg-open '${SCHEME}:///tmp/hello.md'`);
+}
+
+// Make our .desktop file the default for web+mdedit: links in
+// $XDG_CONFIG_HOME/mimeapps.list, [Default Applications]: what `xdg-mime
+// default` does, written directly (xdg-utils' xdg-mime calls qtpaths on KDE,
+// which on Plasma 6 without Qt 5 tools prints a confusing warning).
+// https://specifications.freedesktop.org/mime-apps-spec/latest/
+function setMimeappsDefault() {
+  const entry = `${MIME_KEY}=${DESKTOP}`;
+  let lines = [];
+  try { lines = fs.readFileSync(MIMEAPPS, 'utf8').split('\n'); } catch {}
+  let section = null, inserted = false;
+  const out = [];
+  const trimEnd = () => { while (out.length && out[out.length - 1].trim() === '') out.pop(); };
+  for (const line of lines) {
+    const head = /^\s*\[(.*)\]\s*$/.exec(line);
+    if (head) {
+      if (section === 'Default Applications' && !inserted) { trimEnd(); out.push(entry, ''); inserted = true; }
+      section = head[1];
+    } else if (section === 'Default Applications' && line.trim().startsWith(`${MIME_KEY}=`)) {
+      continue;   // replaced
+    }
+    out.push(line);
+  }
+  if (!inserted) {
+    trimEnd();
+    if (section !== 'Default Applications') { if (out.length) out.push(''); out.push('[Default Applications]'); }
+    out.push(entry, '');
+  }
+  fs.mkdirSync(path.dirname(MIMEAPPS), { recursive: true });
+  fs.writeFileSync(MIMEAPPS, out.join('\n'));
+}
+
+// Remove "x-scheme-handler/web+mdedit=..." mentions of our .desktop file
+// from the mimeapps.list files we or xdg-mime may have written. Other lines
+// stay untouched.
+function removeMimeappsEntries() {
+  const changed = [];
+  for (const f of [MIMEAPPS, path.join(APPS_DIR, 'mimeapps.list')]) {
+    let text;
+    try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    const kept = [];
+    for (const line of text.split('\n')) {
+      if (!line.trim().startsWith(`${MIME_KEY}=`)) { kept.push(line); continue; }
+      const others = line.trim().slice(MIME_KEY.length + 1).split(';').filter(d => d && d !== DESKTOP);
+      if (others.length) kept.push(`${MIME_KEY}=${others.join(';')};`);
+    }
+    if (kept.join('\n') !== text) { fs.writeFileSync(f, kept.join('\n')); changed.push(f); }
+  }
+  return changed;
+}
+
+function uninstallUrlHandler() {
+  const removed = [];
+  for (const f of [path.join(APPS_DIR, DESKTOP), WRAPPER]) {
+    try { fs.rmSync(f); removed.push(f); } catch {}
+  }
+  const edited = removeMimeappsEntries();
+  run('update-desktop-database', [APPS_DIR]);
+  for (const f of removed) console.log(`✔  Removed ${f}`);
+  for (const f of edited)  console.log(`✔  Removed the ${SCHEME}: entry from ${f}`);
+  if (!removed.length && !edited.length) console.log('Nothing to remove: the link handler was not installed.');
+}
+
+// ── One instance: hand files to the running one ─────────────────────────────
+const RUNTIME   = process.env.XDG_RUNTIME_DIR || os.tmpdir();
+const SOCK      = path.join(RUNTIME, `${NAME}-${process.getuid()}.sock`);
+const TABS_SOCK = path.join(RUNTIME, `${NAME}-tabs-${process.getuid()}.sock`);
+
+// Send one JSON line to a socket; resolves true if the other end answers ok
+function handOff(sock, msg) {
+  return new Promise(resolve => {
+    const c = net.connect(sock);
+    let answer = '';
+    c.setTimeout(10000, () => { c.destroy(); resolve(false); });
+    c.on('connect', () => c.write(JSON.stringify(msg) + '\n'));
+    c.on('data', d => { answer += d; });
+    c.on('end', () => resolve(answer.trim() === 'ok'));
+    c.on('error', () => resolve(false));
+  });
+}
+
+// Start another launch for a target, in a separate window, detached
+function spawnWindow(t) {
+  const args = [path.join(HERE, 'launch'), ...(t.view ? ['--view'] : []), '--', t.file || t.dir];
+  require('child_process').spawn(process.execPath, args, { detached: true, stdio: 'ignore' }).unref();
+}
+
+// ── A tab in your everyday Chrome (extension/ + native messaging) ────────────
+// The extension (extension/) runs launch as its native messaging host. Its
+// background worker keeps one host process as the "listener", which takes
+// links from launch --url over TABS_SOCK and passes them to the extension;
+// each editor tab runs its own host process (role "api") for its file work.
+const EXT_DIR   = path.join(HERE, 'extension');
+const EXT_APP   = path.join(EXT_DIR, 'app');
+const EXT_TAB   = path.join(EXT_DIR, 'tab.html');
+const HOST_NAME = 'pflagerd_markdown_wysiwyg_editor';
+// Where Chrome and Chromium look for per-user host files on Linux
+// https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location
+const CONFIG = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+const HOST_DIRS = [
+  path.join(CONFIG, 'google-chrome', 'NativeMessagingHosts'),
+  path.join(CONFIG, 'chromium', 'NativeMessagingHosts'),
+];
+
+// The extension's ID follows from the public key in its manifest: the first
+// 32 hex digits of the key's SHA-256, written with the letters a–p.
+function extensionId() {
+  const key = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8')).key;
+  const hex = require('crypto').createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex');
+  return [...hex.slice(0, 32)].map(h => String.fromCharCode(97 + parseInt(h, 16))).join('');
+}
+
+// Copy the app into the extension: an extension's pages can load only files
+// inside the extension's own directory. The page is extension/tab.html (the
+// name pflagerd/workbench frames: chrome-extension://<id>/tab.html?link=…),
+// which is index.html with its local files' paths pointed into app/ and
+// extension/app-shim.js (window.chromeApp for tab mode) as its first script.
+// The app has no inline scripts, so the page runs as an ordinary extension
+// page under the extension CSP.
+function writeExtensionApp() {
+  fs.rmSync(EXT_APP, { recursive: true, force: true });
+  for (const rel of APP_FILES) {
+    if (rel === 'index.html') continue;
+    fs.mkdirSync(path.dirname(path.join(EXT_APP, rel)), { recursive: true });
+    fs.copyFileSync(path.join(HERE, rel), path.join(EXT_APP, rel));
+  }
+  fs.cpSync(VENDOR_DIR, path.join(EXT_APP, 'vendor'), { recursive: true });
+  let html = fs.readFileSync(path.join(HERE, 'index.html'), 'utf8');
+  // src="js/app.js" → src="app/js/app.js"; leaves #fragments and URLs with a scheme alone
+  html = html.replace(/(\s(?:src|href)=")(?![#/]|[a-z][a-z0-9+.-]*:)([^"]+)"/gi, (_, a, rel) => {
+    if (!isAsset(rel)) die(`index.html loads ${rel}, which launch does not know about`);
+    return `${a}app/${rel}"`;
+  });
+  const i = html.search(/^[ \t]*<script[\s>]/im);   // the first <script> line (not one named in a comment)
+  if (i === -1) die('index.html has no <script>');
+  html = html.slice(0, i) + '  <script src="app-shim.js"></script>\n' + html.slice(i);
+  fs.writeFileSync(EXT_TAB, `<!-- Made by launch --install-extension from index.html; do not edit -->\n` + html);
+}
+
+function installExtension() {
+  writeExtensionApp();
+  const id = extensionId();
+  const manifest = JSON.stringify({
+    name: HOST_NAME,
+    description: `${NAME} (opens ${SCHEME}: links as tabs)`,
+    path: path.join(HERE, 'launch'),
+    type: 'stdio',
+    allowed_origins: [`chrome-extension://${id}/`],
+  }, null, 2) + '\n';
+  const written = [];
+  for (const dir of HOST_DIRS) {
+    // Chromium's only if Chromium has been used; Chrome's always
+    if (dir.includes('chromium') && !fs.existsSync(path.dirname(dir))) continue;
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, `${HOST_NAME}.json`);
+    fs.writeFileSync(f, manifest);
+    written.push(f);
+  }
+  console.log('✔  Wrote ' + [EXT_APP + '/', EXT_TAB, ...written].join('\n   and '));
+  console.log('');
+  console.log('Once, in Chrome:');
+  console.log('  1. Open chrome://extensions');
+  console.log('  2. Turn on "Developer mode" (top right)');
+  console.log('  3. Click "Load unpacked" and choose');
+  console.log(`       ${EXT_DIR}`);
+  console.log(`  The extension's ID should be ${id}.`);
+  console.log('  4. Optional, for links in file:// pages: in its Details, turn on "Allow access to file URLs".');
+  console.log('');
+  console.log('After changing the app (index.html, js/, css/) or pulling a new version, run --install-extension');
+  console.log('again and reload the extension.');
+}
+
+function uninstallExtension() {
+  for (const dir of HOST_DIRS) {
+    const f = path.join(dir, `${HOST_NAME}.json`);
+    try { fs.rmSync(f); console.log(`✔  Removed ${f}`); } catch {}
+  }
+  fs.rmSync(EXT_APP, { recursive: true, force: true });
+  fs.rmSync(EXT_TAB, { force: true });
+  console.log(`Now remove "${NAME}" in chrome://extensions.`);
+}
+
+// Long answers: Chrome takes at most 1 MB in one message from a native host
+// (https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-protocol).
+// An answer longer than that (a big file, read for the page) goes as pieces,
+// { id, piece } ..., then { id, error: null, pieces: true };
+// extension/app-shim.js puts them together.
+const PIECE_CHARS = 128 * 1024;   // ≤ 6 bytes a character once in JSON: under 1 MB
+function sendAnswer(host, id, error, result) {
+  const whole = { id, error, result: result ?? null };
+  if (Buffer.byteLength(JSON.stringify(whole)) < 900 * 1024) return host.send(whole);
+  const text = JSON.stringify(result ?? null);
+  for (let i = 0; i < text.length; i += PIECE_CHARS) host.send({ id, piece: text.slice(i, i + PIECE_CHARS) });
+  host.send({ id, error: null, pieces: true });
+}
+
+// Chrome started this process as the extension's native messaging host
+function runNativeHost(defaultBase) {
+  const { nativeHost } = require(path.join(HERE, 'native-messaging.js'));
+  let role = null, ops = null, server = null;
+
+  const host = nativeHost({
+    onClose: () => {
+      if (server) { server.close(); try { fs.unlinkSync(TABS_SOCK); } catch {} }
+      process.exit(0);
+    },
+    onMessage: async msg => {
+      if (role === null) {
+        role = msg.role;
+        if (role === 'listener') return startListener();
+        if (role === 'api') { ops = { ...makeApi(), start: async ({ query }) => startFor(query, defaultBase) }; return; }
+        return process.exit(1);
+      }
+      if (role === 'listener' && typeof msg.window === 'string') {
+        // A link with ?window: a separate window, as from the desktop
+        try { spawnWindow(targetOfLink(msg.window, defaultBase)); } catch (e) { console.error(e.message); }
+        return;
+      }
+      if (role === 'api' && typeof msg.op === 'string') {
+        let error = null, result = null;
+        try {
+          if (!Object.hasOwn(ops, msg.op)) throw new Error(`Unknown operation: ${msg.op}`);
+          result = await ops[msg.op](msg.args || {});
+        } catch (e) { error = (e && e.message) || String(e); }
+        if (msg.id) sendAnswer(host, msg.id, error, result);
+      }
+    },
+  });
+
+  // Pass links from launch --url to the extension
+  function startListener() {
+    server = net.createServer(c => {
+      let buf = '';
+      c.on('data', d => {
+        buf += d;
+        const nl = buf.indexOf('\n'); if (nl === -1) return;
+        let ok = false;
+        try { const { link } = JSON.parse(buf.slice(0, nl)); if (typeof link === 'string') { host.send({ link }); ok = true; } } catch {}
+        c.end(ok ? 'ok\n' : 'error\n');
+      });
+      c.on('error', () => {});
+    });
+    const listen = () => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(TABS_SOCK, () => { server.off('error', reject); resolve(); });
+    });
+    // A newer listener (another Chrome profile, or a restart) takes over
+    listen().catch(() => { try { fs.unlinkSync(TABS_SOCK); } catch {} return listen(); })
+      .catch(e => { console.error(`listener: ${e.message}`); process.exit(1); });
+  }
+}
+
+// For the checks in tests/, which serve the page as window mode does
+module.exports = { serve, startFor, pathFromLink, targetOfLink, sendAnswer, ORIGIN };
+
+// ── Main ─────────────────────────────────────────────────────────────────────
+if (require.main === module) (async () => {
+  const defaultBase = path.dirname(HERE);   // the directory that contains this checkout
+  if (require(path.join(HERE, 'native-messaging.js')).isNativeHostLaunch()) return runNativeHost(defaultBase);
+  const opt = parseArgs(process.argv.slice(2));
+
+  if (opt.installExt) return installExtension();
+  if (opt.uninstallExt) return uninstallExtension();
+  if (opt.uninstall) return uninstallUrlHandler();
+  if (opt.install) {
+    const base = opt.target === null ? defaultBase : opt.target;
+    if (!fs.statSync(base, { throwIfNoEntry: false })?.isDirectory()) die(`Not a directory: ${base}`);
+    return installUrlHandler(fs.realpathSync(base));
+  }
+
+  let target;
+  try {
+    if (opt.url !== null) target = targetOfLink(opt.url, opt.base ?? defaultBase);
+    else target = targetOf(path.resolve(opt.target ?? '.'));
+    if (opt.view) target.view = true;
+  } catch (e) {
+    // From a link there is no terminal to read this; tell the desktop too
+    run('notify-send', [NAME, e.message]);
+    die(e.message);
+  }
+
+  // A link without ?window: a tab in Chrome, if the extension is listening
+  if (opt.url !== null && !WINDOW_RE.test(opt.url)) {
+    if (await handOff(TABS_SOCK, { link: linkFor(target) })) {
+      console.log(`📝 Opened ${target.file || target.dir} as a tab in Chrome`);
+      return;
+    }
+    // Otherwise fall through to a separate window
+  }
+
+  // Already running? Hand over and stop here.
+  if (await handOff(SOCK, { open: target })) {
+    console.log(`📝 Opened ${target.file || target.dir} in the running ${NAME}`);
+    return;
+  }
+
+  // Chrome refuses DevTools control of its default profile (Chrome 136+);
+  // this one is ours alone, since only one instance runs.
+  const cache = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), NAME);
+  const app = new ChromeApp({
+    origin: ORIGIN,
+    profileDir: path.join(cache, 'chrome'),
+    handlers: { ...makeApi(), start: async ({ query }) => startFor(query, defaultBase) },
+    serve,
+    appWindows: true,
+    chromeArgs: process.env.MDEDIT_CHROME_ARGS ? process.env.MDEDIT_CHROME_ARGS.split(' ') : [],
+  });
+  app.on('error', e => die(`Chrome: ${e.message}`));
+  const openTarget = t => app.open('/' + queryFor(t), { width: 1100, height: 850 });
+
+  // Become the running instance: listen on SOCK. A socket file left by a
+  // crashed instance (nothing answers) is removed first.
+  const server = net.createServer(c => {
+    let buf = '';
+    c.on('data', async d => {
+      buf += d;
+      const nl = buf.indexOf('\n');
+      if (nl === -1) return;
+      let ok = false;
+      try {
+        const { open } = JSON.parse(buf.slice(0, nl));
+        console.log(`  open : ${open.file || open.dir}`);
+        await openTarget({ file: open.file, dir: open.dir, view: !!open.view });
+        ok = true;
+      } catch (e) { console.error(`  open failed: ${e.message}`); }
+      c.end(ok ? 'ok\n' : 'error\n');
+    });
+    c.on('error', () => {});
+  });
+  const listen = () => new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(SOCK, () => { server.off('error', reject); resolve(); });
+  });
+  try {
+    await listen();
+  } catch (e) {
+    if (e.code !== 'EADDRINUSE') die(e.message);
+    if (await handOff(SOCK, { open: target })) return;   // lost a race to another launch
+    try { fs.unlinkSync(SOCK); } catch {}
+    try { await listen(); } catch (e2) { die(`Cannot listen on ${SOCK}: ${e2.message}`); }
+  }
+
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    try { fs.unlinkSync(SOCK); } catch {}
+    await app.close();
+    process.exit(0);
+  };
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, stop);
+  app.on('idle', stop);    // the last window closed
+
+  console.log(`📝 ${NAME}: ${target.file || target.dir}`);
+  await openTarget(target);
+})().catch(e => die(e.stack || e.message));

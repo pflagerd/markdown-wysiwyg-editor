@@ -1,5 +1,5 @@
 // M3 — setext headings vs thematic breaks
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('./fixtures');
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');

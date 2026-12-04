@@ -1,5 +1,5 @@
 // H1 — titled links/images + single URL escaping (engine-level, window.Markdown)
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('./fixtures');
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');

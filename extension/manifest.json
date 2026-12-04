@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "markdown-wysiwyg-editor",
+  "description": "Opens web+mdedit: links as tabs of the Markdown WYSIWYG editor in this Chrome, using markdown-wysiwyg-editor's launch as a native messaging host.",
+  "version": "1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAr3GT1gdRiliLGuqcP0f33mcahc+GB1rvJJGLgN4pLKgnYeBQOnugCdEpgGiEzKVSt1ZBQ4lR9H5bDLAUh2JwpHizCPccq0/dC1oF3dMAAxvjv1B7Bu4ECVjuu0vRPQwtUoq4oIgh9HIlXBh0qWiwIqzoT1n3BB3fsyikxFbdnF6ffB0rL6OjqjvlS6cJlp5kz9KXKLA9Jn0f5PMFTzP6ccXgyM0nv9VX8Mt9UIT+evjOGlUBcKhvtlu7ZbEEzqcCrfihQx+np3jcnYIY5veqopMdvXRqk8mkeD27PG6GpzzW0qw41V5arGx1ikybH9u1VDHgOrWJ9IqydSRofCgWfwIDAQAB",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "file:///*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "tab.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ],
+      "extension_ids": [
+        "eplpknohkbedmgnfakaoiekcoolfalmb"
+      ]
+    }
+  ],
+  "icons": {
+    "192": "app/icons/icon-192.png",
+    "512": "app/icons/icon-512.png"
+  }
+}

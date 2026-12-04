@@ -1,5 +1,5 @@
 // L3 — a fresh load of the default document shows no unsaved-changes dot.
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('./fixtures');
 
 test('no spurious dirty dot on a fresh default document', async ({ page, context }) => {
   await context.clearCookies();

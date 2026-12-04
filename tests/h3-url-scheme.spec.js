@@ -1,5 +1,5 @@
 // H3 — URL scheme allowlist (dangerous schemes neutralized to '#')
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('./fixtures');
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');

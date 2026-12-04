@@ -1,15 +1,18 @@
 {
-  "name": "md-wysiwyg-editor",
-  "version": "1.0.0",
-  "description": "A WYSIWYG markdown editor built with **plain HTML / CSS / JavaScript / SVG** — no framework, no build step. Installable as a **PWA** and works **fully offline**, with **KaTeX** math support.",
-  "main": "server.js",
+  "name": "markdown-wysiwyg-editor",
+  "version": "2.0.0",
+  "description": "A WYSIWYG Markdown editor (plain HTML/CSS/JS, KaTeX) run in Chrome by a node launcher: no HTTP server.",
+  "bin": {
+    "markdown-wysiwyg-editor": "launch"
+  },
   "scripts": {
     "test": "playwright test",
-    "start": "node server.js"
+    "check-launch": "node tests/check-launch.js"
   },
   "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "author": "Daniel P. Pflager",
+  "license": "MIT",
+  "private": true,
   "type": "commonjs",
   "devDependencies": {
     "@playwright/test": "^1.65.1"

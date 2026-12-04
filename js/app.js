@@ -1,5 +1,9 @@
 // app.js — bootstrap: wire the markdown hooks, build the editor, toolbar,
-// shortcuts, file open/save, theme, autosave, and PWA registration.
+// shortcuts, file open/save, theme and autosave.
+//
+// Run by launch (window.chromeApp is there), the editor opens the file or
+// folder that launch was given (Files.start()); without launch it shows the
+// welcome document or the last unsaved work.
 
 (function () {
   'use strict';
@@ -13,7 +17,7 @@
   const DEFAULT_DOC = [
     '---',
     'title: Welcome',
-    'tags: [markdown, katex, pwa]',
+    'tags: [markdown, katex]',
     '---',
     '',
     '# Markdown WYSIWYG Editor',
@@ -60,12 +64,57 @@
       onChange: () => { markDirty(); queueAutosave(); },
     });
 
-    // restore autosave or load default
+    let view = false;
+    if (Files.native) {
+      try {
+        const t = await Files.start();
+        view = !!t.view;
+        if (t.file) await loadPath(t.file);
+        else await loadUntitled();
+      } catch (err) {
+        editor.setDoc('', { resetHistory: true });
+        savedText = editor.getDoc();
+        setFileName(null);
+        setStatus('Could not open: ' + err.message, 0);
+      }
+    } else await loadUntitled();
+    markDirty();
+
+    wireToolbar();
+    wireShortcuts();
+    wireTheme();
+    wireViewTabs();
+    wireSidePane();
+    if (view) document.querySelector('[data-mode="preview"]').click();
+
+    window.addEventListener('beforeunload', (e) => {
+      if (editor.isDirtyAgainst(savedText)) { e.preventDefault(); e.returnValue = ''; }
+    });
+  }
+
+  // A file by path (launch only). Unsaved work kept for it is restored if
+  // the file on disk is still what that work started from.
+  async function loadPath(p) {
+    const r = await Files.openPath(p);
+    editor.setDoc(r.text, { resetHistory: true });
+    savedText = editor.getDoc();
+    setFileName(r.name, r.path);
+    const auto = await Files.loadAutosave();
+    if (auto && typeof auto.text === 'string' && auto.savedText === savedText && auto.text !== savedText) {
+      editor.setDoc(auto.text, { resetHistory: true });
+      setStatus('Restored unsaved changes to ' + r.name);
+    } else if (r.missing) setStatus('New file: ' + r.path + ' (created when you save)');
+    else if (r.readOnly) setStatus(r.name + ' is read-only here: Save As to keep changes', 0);
+    else setStatus('Opened ' + r.path);
+  }
+
+  // The welcome document, or the untitled work kept from last time
+  async function loadUntitled() {
     const auto = await Files.loadAutosave();
     if (auto && auto.text) {
       editor.setDoc(auto.text, { resetHistory: true });
       savedText = auto.savedText || '';
-      if (auto.name) setFileName(auto.name);
+      if (auto.name && !Files.native) setFileName(auto.name);
       setStatus(auto.name ? `Restored unsaved work in ${auto.name}` : 'Restored unsaved work');
     } else {
       editor.setDoc(DEFAULT_DOC, { resetHistory: true });
@@ -74,18 +123,6 @@
       savedText = editor.getDoc();
       setFileName(null);
     }
-    markDirty();
-
-    wireToolbar();
-    wireShortcuts();
-    wireTheme();
-    wireViewTabs();
-    wireLaunchQueue();
-    registerSW();
-
-    window.addEventListener('beforeunload', (e) => {
-      if (editor.isDirtyAgainst(savedText)) { e.preventDefault(); e.returnValue = ''; }
-    });
   }
 
   // ---- toolbar ------------------------------------------------------------
@@ -133,12 +170,13 @@
     if (editor.isDirtyAgainst(savedText) &&
         !confirm('Discard unsaved changes and open another file?')) return;
     try {
-      const { name, text } = await Files.open();
+      const { name, path, text } = await Files.open();
       editor.setDoc(text, { resetHistory: true });
       savedText = editor.getDoc();
-      setFileName(name);
+      setFileName(name, path);
       markDirty();
-      setStatus('Opened ' + name);
+      setStatus('Opened ' + (path || name));
+      followInTree();
       queueAutosave();
     } catch (err) {
       if (err && err.name !== 'AbortError') setStatus('Open failed: ' + err.message);
@@ -150,9 +188,11 @@
       const text = editor.getDoc();
       const wrote = forceAs ? await Files.saveAs(text) : await Files.save(text);
       savedText = text;
-      setFileName(Files.currentName());
+      setFileName(Files.currentName(), Files.currentPath());
       markDirty();
-      setStatus(wrote ? 'Saved ' + (Files.currentName() || '') : 'Downloaded ' + (Files.currentName() || 'file'));
+      setStatus(wrote ? 'Saved ' + (Files.currentPath() || Files.currentName() || '') : 'Downloaded ' + (Files.currentName() || 'file'));
+      if (tree && Files.currentPath())
+        tree.refresh(Files.currentDir()).then(() => followInTree()).catch(() => {});   // a new file shows up
       queueAutosave();
     } catch (err) {
       if (err && err.name !== 'AbortError') setStatus('Save failed: ' + err.message);
@@ -171,20 +211,82 @@
     queueAutosave();
   }
 
-  // Files opened from the OS (PWA file handler / launch queue).
-  function wireLaunchQueue() {
-    if (!('launchQueue' in window)) return;
-    window.launchQueue.setConsumer(async (params) => {
-      if (!params || !params.files || !params.files.length) return;
+  // ---- folder tree (side pane) ------------------------------------------
+  // js/filetree.js (copied unchanged from pflagerd/text-editor) shows the
+  // folder of the open file, like Dolphin's Folders panel or WebStorm's
+  // Project view; it follows the file when it moves to another folder.
+  // Clicking a file opens it: in tab mode as another tab (one document per
+  // tab), in a window here, as Open does. Only when run by launch, since
+  // node lists the folders. Shown or hidden with the toolbar button or
+  // Ctrl+Alt+P; the choice is remembered.
+  let tree = null;
+  let treeFollows = null;   // the folder the tree last followed
+  function wireSidePane() {
+    if (!Files.native)
+      return;
+    const btn = byId('btn-side');
+    btn.hidden = false;
+    let shown = true;
+    try {
+      shown = localStorage.getItem('sidePane') !== 'off';
+    } catch (_) {}
+    const set = (on) => {
+      shown = on;
+      byId('sidepane').hidden = !on;
+      btn.classList.toggle('on', on);
       try {
-        const { name, text } = await Files.openHandle(params.files[0]);
-        editor.setDoc(text, { resetHistory: true });
-        savedText = editor.getDoc();
-        setFileName(name);
-        markDirty();
-        setStatus('Opened ' + name);
-      } catch (err) { setStatus('Could not open file'); }
+        localStorage.setItem('sidePane', on ? 'on' : 'off');
+      } catch (_) {}
+      if (on)
+        followInTree();
+    };
+    btn.addEventListener('click', () => set(!shown));
+    document.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        set(!shown);
+      }
     });
+    set(shown);
+  }
+
+  function followInTree() {
+    if (byId('sidepane').hidden)
+      return;
+    if (!tree) {
+      tree = new FileTree(byId('sidepane'), {
+        list: (dir) => chromeApp.call('list', { dir, hidden: true }),
+        open: (p) => openFromTree(p),
+      });
+    }
+    const dir = Files.currentDir();
+    if (!dir)
+      return;
+    if (dir !== treeFollows) {
+      treeFollows = dir;
+      tree.setRoot(dir).then(() => tree.reveal(Files.currentPath())).catch(() => {});
+    } else {
+      tree.reveal(Files.currentPath());
+    }
+  }
+
+  async function openFromTree(p) {
+    if (p === Files.currentPath())
+      return;
+    if (chromeApp.mode === 'tab') {
+      chromeApp.openLink('web+mdedit://' + p.split('/').map(encodeURIComponent).join('/'));
+      return;
+    }
+    if (editor.isDirtyAgainst(savedText) && !confirm('Discard unsaved changes and open another file?'))
+      return;
+    try {
+      await loadPath(p);
+      markDirty();
+      queueAutosave();
+      followInTree();
+    } catch (err) {
+      setStatus('Open failed: ' + err.message);
+    }
   }
 
   // ---- autosave -----------------------------------------------------------
@@ -201,40 +303,49 @@
   }
 
   // ---- theme --------------------------------------------------------------
+  // Until you click the toolbar's theme button, the theme follows Chrome's
+  // light or dark mode (prefers-color-scheme, which css/app.css uses when
+  // <html> has no data-theme). The button flips Light ↔ Dark: each click
+  // shows the opposite of what is on screen, and the choice is saved
+  // (js/theme.js applies it early, before the page is drawn). Same as
+  // pflagerd/text-editor's button.
+  const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+  const shownTheme = () => document.documentElement.getAttribute('data-theme') || (darkQuery.matches ? 'dark' : 'light');
+  function themeTip() {
+    const shown = shownTheme();
+    const other = shown === 'dark' ? 'Light' : 'Dark';
+    const auto = document.documentElement.hasAttribute('data-theme') ? '' : ' (follows Chrome)';
+    byId('btn-theme').title = `Theme: ${shown === 'dark' ? 'Dark' : 'Light'}${auto}. Click for ${other}`;
+  }
   function wireTheme() {
-    const saved = localStorage.getItem('theme');
-    if (saved) document.documentElement.setAttribute('data-theme', saved);
+    themeTip();
+    darkQuery.addEventListener('change', themeTip);
     byId('btn-theme').addEventListener('click', () => {
-      const cur = document.documentElement.getAttribute('data-theme');
-      const next = cur === 'dark' ? 'light' : cur === 'light' ? 'dark'
-        : (matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark');
+      const next = shownTheme() === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
-      localStorage.setItem('theme', next);
+      try {
+        localStorage.setItem('theme', next);
+      } catch (_) {}
+      themeTip();
     });
   }
 
   // ---- status / filename --------------------------------------------------
-  function setFileName(name) {
+  function setFileName(name, path) {
     const el = byId('filename');
-    el.textContent = name || 'untitled.md';
+    el.textContent = path || name || 'untitled.md';
     document.title = (name || 'untitled.md') + ' — Markdown Editor';
   }
   function markDirty() {
     const dirty = editor.isDirtyAgainst(savedText);
     byId('dirty').style.visibility = dirty ? 'visible' : 'hidden';
   }
-  function setStatus(msg) {
+  // ms: how long to show it; 0 keeps it until the next message
+  function setStatus(msg, ms = 4000) {
     const el = byId('status');
     el.textContent = msg;
     clearTimeout(statusTimer);
-    statusTimer = setTimeout(() => { el.textContent = ''; }, 4000);
-  }
-
-  // ---- service worker -----------------------------------------------------
-  function registerSW() {
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
-    }
+    if (ms) statusTimer = setTimeout(() => { el.textContent = ''; }, ms);
   }
 
   function byId(id) { return document.getElementById(id); }

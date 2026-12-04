@@ -86,6 +86,19 @@ body {
 }
 .tab.active { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
 
+/* ---- folder tree beside the editor (js/filetree.js; only when run by launch) ---- */
+#workarea { flex: 1; min-height: 0; display: flex; }
+#sidepane {
+  flex: none; width: 240px; min-width: 120px; max-width: 70vw; resize: horizontal; overflow: hidden;
+  border-right: 1px solid var(--border);
+  /* filetree.css reads KDE Breeze names; map them onto this app's colours */
+  --view: var(--bg-elev); --dim: var(--fg-muted); --hover: var(--bg-sunken);
+  --sel-bg: var(--accent); --sel-fg: #fff; --button: var(--bg-elev);
+}
+#sidepane[hidden] { display: none; }
+#sidepane .filetree { font-family: var(--sans); }
+.tbtn.on { background: var(--accent-soft); color: var(--accent); }
+
 /* ---- editor surface ---- */
 .editor {
   flex: 1; overflow-y: auto; width: 100%;

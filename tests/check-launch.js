@@ -71,7 +71,9 @@ async function windowMode() {
     const f = path.join(work, 'win.md');
     const win = await app.open('/?file=' + encodeURIComponent(f));
     const ev = async (e) => (await app._cdp.send('Runtime.evaluate', { expression: e, awaitPromise: true, returnByValue: true }, win.sessionId)).result.value;
-    await until(async () => (await ev("document.querySelector('#editor h1') && document.querySelector('#editor h1').textContent")) === 'Window');
+    // Loaded, and the page has finished starting (the folder-tree button is wired last)
+    await until(async () => (await ev("document.querySelector('#editor h1') && document.querySelector('#editor h1').textContent")) === 'Window' && !(await ev("document.getElementById('btn-side').hidden")));
+    check('window: the folder tree shows the file\'s folder', await until(async () => (await ev("document.querySelector('#sidepane .ft-root') && document.querySelector('#sidepane .ft-root').textContent")) === 'work'));
     check('window: the file in ?file= is open', (await ev("document.getElementById('filename').textContent")) === f);
     check('window: it is a Chrome app window (chrome-app.js appWindows found it)', appTarget !== null);
     await ev(`(() => { document.querySelector('[data-mode="source"]').click(); const t = document.querySelector('textarea.source-edit'); t.value = '# Window\\n\\nsaved\\n'; t.dispatchEvent(new Event('input', { bubbles: true })); document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true })); })()`);
@@ -134,6 +136,14 @@ async function tabMode() {
     await one.locator('textarea.source-edit').evaluate((el) => { el.value = '# One\n\nedited\n'; el.dispatchEvent(new Event('input', { bubbles: true })); });
     await one.keyboard.press('Control+s');
     check('tab: Ctrl+S saves through the native host', await until(() => fs.readFileSync(path.join(work, 'one.md'), 'utf8') === '# One\n\nedited\n'));
+
+    // A click on a file in the folder tree opens it as another tab
+    await one.waitForSelector('#sidepane .ft-row', { timeout: 10000 }).catch(() => {});
+    const [fromTree] = await Promise.all([ctx.waitForEvent('page', { timeout: 10000 }).catch(() => null), one.locator('#sidepane .ft-row', { hasText: 'win.md' }).click().catch(() => {})]);
+    if (fromTree)
+      await fromTree.waitForFunction(() => document.querySelector('#editor h1'), null, { timeout: 15000 }).catch(() => {});
+    const treeName = fromTree ? await fromTree.textContent('#filename') : '(no new tab)';
+    check('tab: a click in the folder tree opens the file as another tab', treeName === path.join(work, 'win.md') && (await one.textContent('#filename')) === path.join(work, 'one.md'), treeName);
 
     const two = await open('#two');
     await two.waitForFunction(() => document.querySelector('#editor h1'), null, { timeout: 15000 }).catch(() => {});

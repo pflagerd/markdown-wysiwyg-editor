@@ -128,3 +128,32 @@ test('serve() hands out only the app\'s own files', async () => {
     expect(await get(bad), bad).toBeNull();
   }
 });
+
+test('the folder tree shows the file\'s folder and opens a clicked file', async ({ page }) => {
+  const d = fs.mkdtempSync(path.join(workDir, 'tree-'));
+  fs.writeFileSync(path.join(d, 'a.md'), '# Alpha\n');
+  fs.mkdirSync(path.join(d, 'sub'));
+  fs.writeFileSync(path.join(d, 'sub', 'b.md'), '# Beta\n');
+  await page.goto('/?file=' + q(path.join(d, 'a.md')));
+  await ready(page);
+  const tree = page.locator('#sidepane .filetree');
+  await expect(tree.locator('.ft-root')).toHaveText(path.basename(d));
+  await expect(tree.locator('.ft-tree > li > .ft-row .ft-name')).toHaveText(['sub', 'a.md']);
+  await expect(tree.locator('li.sel .ft-name')).toHaveText('a.md');
+
+  await tree.locator('.ft-row', { hasText: 'sub' }).click();
+  await tree.locator('.ft-row', { hasText: 'b.md' }).click();
+  await expect(page.locator('#editor h1')).toHaveText('Beta');
+  await expect(page.locator('#filename')).toHaveText(path.join(d, 'sub', 'b.md'));
+  // The tree follows the file into its folder
+  await expect(tree.locator('.ft-root')).toHaveText('sub');
+
+  // Hidden with the toolbar button (and remembered)
+  await page.locator('#btn-side').click();
+  await expect(page.locator('#sidepane')).toBeHidden();
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('#sidepane')).toBeHidden();
+  await page.keyboard.press('Control+Alt+p');
+  await expect(page.locator('#sidepane')).toBeVisible();
+});

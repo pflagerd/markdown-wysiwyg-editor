@@ -84,6 +84,7 @@
     wireShortcuts();
     wireTheme();
     wireViewTabs();
+    wireSidePane();
     if (view) document.querySelector('[data-mode="preview"]').click();
 
     window.addEventListener('beforeunload', (e) => {
@@ -175,6 +176,7 @@
       setFileName(name, path);
       markDirty();
       setStatus('Opened ' + (path || name));
+      followInTree();
       queueAutosave();
     } catch (err) {
       if (err && err.name !== 'AbortError') setStatus('Open failed: ' + err.message);
@@ -189,6 +191,8 @@
       setFileName(Files.currentName(), Files.currentPath());
       markDirty();
       setStatus(wrote ? 'Saved ' + (Files.currentPath() || Files.currentName() || '') : 'Downloaded ' + (Files.currentName() || 'file'));
+      if (tree && Files.currentPath())
+        tree.refresh(Files.currentDir()).then(() => followInTree()).catch(() => {});   // a new file shows up
       queueAutosave();
     } catch (err) {
       if (err && err.name !== 'AbortError') setStatus('Save failed: ' + err.message);
@@ -205,6 +209,84 @@
     markDirty();
     setStatus('New document');
     queueAutosave();
+  }
+
+  // ---- folder tree (side pane) ------------------------------------------
+  // js/filetree.js (copied unchanged from pflagerd/text-editor) shows the
+  // folder of the open file, like Dolphin's Folders panel or WebStorm's
+  // Project view; it follows the file when it moves to another folder.
+  // Clicking a file opens it: in tab mode as another tab (one document per
+  // tab), in a window here, as Open does. Only when run by launch, since
+  // node lists the folders. Shown or hidden with the toolbar button or
+  // Ctrl+Alt+P; the choice is remembered.
+  let tree = null;
+  let treeFollows = null;   // the folder the tree last followed
+  function wireSidePane() {
+    if (!Files.native)
+      return;
+    const btn = byId('btn-side');
+    btn.hidden = false;
+    let shown = true;
+    try {
+      shown = localStorage.getItem('sidePane') !== 'off';
+    } catch (_) {}
+    const set = (on) => {
+      shown = on;
+      byId('sidepane').hidden = !on;
+      btn.classList.toggle('on', on);
+      try {
+        localStorage.setItem('sidePane', on ? 'on' : 'off');
+      } catch (_) {}
+      if (on)
+        followInTree();
+    };
+    btn.addEventListener('click', () => set(!shown));
+    document.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        set(!shown);
+      }
+    });
+    set(shown);
+  }
+
+  function followInTree() {
+    if (byId('sidepane').hidden)
+      return;
+    if (!tree) {
+      tree = new FileTree(byId('sidepane'), {
+        list: (dir) => chromeApp.call('list', { dir, hidden: true }),
+        open: (p) => openFromTree(p),
+      });
+    }
+    const dir = Files.currentDir();
+    if (!dir)
+      return;
+    if (dir !== treeFollows) {
+      treeFollows = dir;
+      tree.setRoot(dir).then(() => tree.reveal(Files.currentPath())).catch(() => {});
+    } else {
+      tree.reveal(Files.currentPath());
+    }
+  }
+
+  async function openFromTree(p) {
+    if (p === Files.currentPath())
+      return;
+    if (chromeApp.mode === 'tab') {
+      chromeApp.openLink('web+mdedit://' + p.split('/').map(encodeURIComponent).join('/'));
+      return;
+    }
+    if (editor.isDirtyAgainst(savedText) && !confirm('Discard unsaved changes and open another file?'))
+      return;
+    try {
+      await loadPath(p);
+      markDirty();
+      queueAutosave();
+      followInTree();
+    } catch (err) {
+      setStatus('Open failed: ' + err.message);
+    }
   }
 
   // ---- autosave -----------------------------------------------------------

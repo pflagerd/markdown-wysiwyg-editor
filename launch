@@ -176,7 +176,8 @@ function startFor(query, base) {
 // (served by serve()) and in tab mode (copied into extension/app/).
 const APP_FILES = [
   'index.html', 'css/app.css',
-  'js/highlight.js', 'js/math.js', 'js/markdown.js', 'js/files.js', 'js/dialog.js', 'js/editor.js', 'js/app.js',
+  'js/highlight.js', 'js/math.js', 'js/markdown.js', 'js/files.js', 'js/dialog.js', 'js/filetree.js', 'js/editor.js', 'js/app.js',
+  'css/filetree.css',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 const VENDOR_DIR = path.join(HERE, 'vendor');

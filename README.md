@@ -26,6 +26,14 @@ file as a tab in your everyday Chrome (through an unpacked extension and a nativ
   file that changed on disk since you opened it unless you say so. Open and Save As
   use the editor's own folder dialog. Unsaved work is kept per file in the page's
   IndexedDB, so a reload or crash doesn't lose it.
+- **Folder tree** beside the editor, like Dolphin's Folders panel or WebStorm's Project view: it
+  shows the open file's folder and follows the file to other folders. Folders open in place; a
+  click on a file opens it (in tab mode as another tab, in a window in place of the current
+  document); double-click a folder or use **Set as Root** to re-root it; Up goes to the parent; the
+  eye shows hidden files. The toolbar's first button or `Ctrl+Alt+P` shows or hides it.
+  `js/filetree.js` and `css/filetree.css` are shared with
+  [pflagerd/text-editor](https://github.com/pflagerd/text-editor) (copied unchanged from its
+  commit 1e4a488), so the tree works the same in both.
 - **Toolbar + keyboard shortcuts**; theme **Auto** (follows Chrome's light or dark
   mode) / **Light** / **Dark**, cycled by the moon button.
 
@@ -35,6 +43,7 @@ file as a tab in your everyday Chrome (through an unpacked extension and a nativ
 |----------|--------|
 | `Ctrl+O` | Open file |
 | `Ctrl+S` | Save (`Shift` = Save As) |
+| `Ctrl+Alt+P` | Show / hide the folder tree |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo |
 | `Ctrl+B` / `I` / `K` / `E` | Bold / Italic / Link / Inline code |
 | `Esc` | Commit the current block |
@@ -144,6 +153,8 @@ js/editor.js            hybrid live-preview editor core
 js/highlight.js         lightweight syntax highlighter
 js/math.js              KaTeX wrapper
 js/dialog.js            Open / Save As dialog (folders listed by node)
+js/filetree.js          folder tree for the side pane; unchanged from pflagerd/text-editor 1e4a488
+css/filetree.css        its styles (likewise); css/app.css maps its colour names onto this app's
 js/files.js             open/save through node; IndexedDB autosave
 js/app.js               bootstrap, shortcuts, file ops, theme
 vendor/katex/           vendored KaTeX (JS + CSS + woff2 fonts)

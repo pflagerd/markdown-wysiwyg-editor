@@ -169,6 +169,7 @@ const Files = (() => {
 
   function currentName() { return name; }
   function currentPath() { return filePath; }
+  function currentDir() { return dir; }
   function hasHandle() { return !!handle; }
   function reset() { handle = null; name = null; filePath = null; mtimeMs = null; bom = false; readOnly = false; }
 
@@ -222,7 +223,7 @@ const Files = (() => {
 
   return {
     native, supportsFSA, start, openPath, open, save, saveAs, download,
-    currentName, currentPath, hasHandle, reset, autosave, loadAutosave,
+    currentName, currentPath, currentDir, hasHandle, reset, autosave, loadAutosave,
   };
 })();
 

@@ -3,7 +3,8 @@
 // Defines window.chromeApp with the same API that chrome-app.js injects in
 // window mode, so js/app.js does not know which mode it is in:
 //   chromeApp.call(op, args) → Promise, chromeApp.post(op, args),
-//   chromeApp.on(event, fn), chromeApp.mode ('tab' here, 'window' there).
+//   chromeApp.on(event, fn), chromeApp.mode ('tab' here, 'window' there),
+// and, here only, chromeApp.openLink(link) to open a link as another tab.
 //
 // Each tab talks to its own native messaging host process (launch, role
 // "api"), which answers with api.js. The page's first call is
@@ -87,6 +88,8 @@
       });
     },
     post(op, args = {}) { if (!dead) port.postMessage({ id: 0, op, args }); },
+    // Open a web+mdedit: link as another tab (background.js), as a click on one does
+    openLink(l) { chrome.runtime.sendMessage({ link: l }); },
     on(name, fn) {
       if (!listeners.has(name)) listeners.set(name, new Set());
       listeners.get(name).add(fn);

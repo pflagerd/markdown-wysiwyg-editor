@@ -117,6 +117,18 @@ test('theme button cycles Auto, Light, Dark', async ({ page }) => {
   expect(await theme()).toBe('dark');
   await page.locator('#btn-theme').click();
   expect(await theme()).toBeNull();
+  await expect(page.locator('#btn-theme')).toHaveAttribute('title', /Auto.*\n.*Light/);
+
+  // A saved Dark is applied before app.js runs (js/theme.js in <head>)
+  await page.evaluate(() => localStorage.setItem('theme', 'dark'));
+  await page.addInitScript(() => document.addEventListener('readystatechange', () => {
+    if (document.readyState === 'interactive')
+      window.__earlyTheme = document.documentElement.getAttribute('data-theme');
+  }));
+  await page.reload();
+  await ready(page);
+  expect(await page.evaluate(() => window.__earlyTheme)).toBe('dark');
+  await expect(page.locator('#btn-theme')).toHaveAttribute('title', /^Theme: Dark/);
 });
 
 test('serve() hands out only the app\'s own files', async () => {

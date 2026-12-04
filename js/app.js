@@ -307,10 +307,20 @@
   // css/app.css uses when <html> has no data-theme); Light and Dark fix it.
   // The button cycles Auto → Light → Dark.
   const THEMES = ['auto', 'light', 'dark'];
+  // The button's tip says what it shows now and what a click gives, as in
+  // pflagerd/dolphin-lite-web. js/theme.js applies a saved Light or Dark
+  // early, before the page is drawn.
+  const THEME_TIP = {
+    auto: 'Theme: Auto (follows Chrome)\nClick for Light',
+    light: 'Theme: Light\nClick for Dark',
+    dark: 'Theme: Dark\nClick for Auto (follows Chrome)',
+  };
   function applyTheme(t) {
-    if (t === 'auto') document.documentElement.removeAttribute('data-theme');
-    else document.documentElement.setAttribute('data-theme', t);
-    byId('btn-theme').title = 'Theme: ' + t[0].toUpperCase() + t.slice(1) + ' (click to change)';
+    if (t === 'auto')
+      document.documentElement.removeAttribute('data-theme');
+    else
+      document.documentElement.setAttribute('data-theme', t);
+    byId('btn-theme').title = THEME_TIP[t];
   }
   function wireTheme() {
     let cur = 'auto';

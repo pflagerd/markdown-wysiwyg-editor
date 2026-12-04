@@ -175,7 +175,7 @@ function startFor(query, base) {
 // What the app is made of: the files a page of it may load, in window mode
 // (served by serve()) and in tab mode (copied into extension/app/).
 const APP_FILES = [
-  'index.html', 'css/app.css',
+  'index.html', 'css/app.css', 'js/theme.js',
   'js/highlight.js', 'js/math.js', 'js/markdown.js', 'js/files.js', 'js/dialog.js', 'js/filetree.js', 'js/editor.js', 'js/app.js',
   'css/filetree.css',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',

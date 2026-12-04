@@ -35,7 +35,9 @@ file as a tab in your everyday Chrome (through an unpacked extension and a nativ
   [pflagerd/text-editor](https://github.com/pflagerd/text-editor) (copied unchanged from its
   commit 1e4a488), so the tree works the same in both.
 - **Toolbar + keyboard shortcuts**; theme **Auto** (follows Chrome's light or dark
-  mode) / **Light** / **Dark**, cycled by the moon button.
+  mode) / **Light** / **Dark**, cycled by the half-filled circle at the right of the toolbar (as in dolphin-lite-web); its tip
+  says the current theme and what a click gives. The choice is remembered and applied before the
+  page is drawn (`js/theme.js`).
 
 ## Keyboard shortcuts
 
@@ -156,7 +158,8 @@ js/dialog.js            Open / Save As dialog (folders listed by node)
 js/filetree.js          folder tree for the side pane; unchanged from pflagerd/text-editor 1e4a488
 css/filetree.css        its styles (likewise); css/app.css maps its colour names onto this app's
 js/files.js             open/save through node; IndexedDB autosave
-js/app.js               bootstrap, shortcuts, file ops, theme
+js/app.js               bootstrap, shortcuts, file ops, theme button
+js/theme.js             applies a saved Light/Dark theme before the page is drawn
 vendor/katex/           vendored KaTeX (JS + CSS + woff2 fonts)
 icons/                  app icons (SVG + PNG)
 tests/                  Playwright checks

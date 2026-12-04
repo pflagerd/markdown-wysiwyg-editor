@@ -303,34 +303,30 @@
   }
 
   // ---- theme --------------------------------------------------------------
-  // Auto follows Chrome's light or dark mode (prefers-color-scheme, which
-  // css/app.css uses when <html> has no data-theme); Light and Dark fix it.
-  // The button cycles Auto → Light → Dark.
-  const THEMES = ['auto', 'light', 'dark'];
-  // The button's tip says what it shows now and what a click gives, as in
-  // pflagerd/dolphin-lite-web. js/theme.js applies a saved Light or Dark
-  // early, before the page is drawn.
-  const THEME_TIP = {
-    auto: 'Theme: Auto (follows Chrome)\nClick for Light',
-    light: 'Theme: Light\nClick for Dark',
-    dark: 'Theme: Dark\nClick for Auto (follows Chrome)',
-  };
-  function applyTheme(t) {
-    if (t === 'auto')
-      document.documentElement.removeAttribute('data-theme');
-    else
-      document.documentElement.setAttribute('data-theme', t);
-    byId('btn-theme').title = THEME_TIP[t];
+  // Until you click the toolbar's theme button, the theme follows Chrome's
+  // light or dark mode (prefers-color-scheme, which css/app.css uses when
+  // <html> has no data-theme). The button flips Light ↔ Dark: each click
+  // shows the opposite of what is on screen, and the choice is saved
+  // (js/theme.js applies it early, before the page is drawn). Same as
+  // pflagerd/text-editor's button.
+  const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+  const shownTheme = () => document.documentElement.getAttribute('data-theme') || (darkQuery.matches ? 'dark' : 'light');
+  function themeTip() {
+    const shown = shownTheme();
+    const other = shown === 'dark' ? 'Light' : 'Dark';
+    const auto = document.documentElement.hasAttribute('data-theme') ? '' : ' (follows Chrome)';
+    byId('btn-theme').title = `Theme: ${shown === 'dark' ? 'Dark' : 'Light'}${auto}. Click for ${other}`;
   }
   function wireTheme() {
-    let cur = 'auto';
-    try { const saved = localStorage.getItem('theme'); if (THEMES.includes(saved)) cur = saved; } catch (_) {}
-    applyTheme(cur);
+    themeTip();
+    darkQuery.addEventListener('change', themeTip);
     byId('btn-theme').addEventListener('click', () => {
-      cur = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
-      applyTheme(cur);
-      try { localStorage.setItem('theme', cur); } catch (_) {}
-      setStatus('Theme: ' + cur);
+      const next = shownTheme() === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      try {
+        localStorage.setItem('theme', next);
+      } catch (_) {}
+      themeTip();
     });
   }
 

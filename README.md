@@ -34,10 +34,11 @@ file as a tab in your everyday Chrome (through an unpacked extension and a nativ
   `js/filetree.js` and `css/filetree.css` are shared with
   [pflagerd/text-editor](https://github.com/pflagerd/text-editor) (copied unchanged from its
   commit 1e4a488), so the tree works the same in both.
-- **Toolbar + keyboard shortcuts**; theme **Auto** (follows Chrome's light or dark
-  mode) / **Light** / **Dark**, cycled by the half-filled circle at the right of the toolbar (as in dolphin-lite-web); its tip
-  says the current theme and what a click gives. The choice is remembered and applied before the
-  page is drawn (`js/theme.js`).
+- **Toolbar + keyboard shortcuts**; a theme button (the half-filled circle at the right of the
+  toolbar) that flips **Light ↔ Dark**, one click each way, as in text-editor. Until you first
+  click it, the theme follows Chrome's light or dark mode. The choice is remembered and applied
+  before the page is drawn (`js/theme.js`). To follow Chrome again, clear it in DevTools:
+  `localStorage.removeItem('theme')`.
 
 ## Keyboard shortcuts
 
